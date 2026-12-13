@@ -1,7 +1,2 @@
-mujoco>=3.2
-numpy>=1.24
-gymnasium>=0.29
-stable-baselines3>=2.3
-torch>=2.1
-matplotlib>=3.7
-pytest>=7
+# Same as: pip install -e ".[rl,dev]"  (see pyproject.toml)
+-e .[rl,dev]

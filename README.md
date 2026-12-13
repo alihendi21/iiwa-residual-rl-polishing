@@ -1,11 +1,13 @@
 # Residual RL for Force-Controlled Robotic Polishing (KUKA LBR iiwa 14)
 
+[![tests](https://github.com/alihendi21/iiwa-residual-rl-polishing/actions/workflows/tests.yml/badge.svg)](https://github.com/alihendi21/iiwa-residual-rl-polishing/actions/workflows/tests.yml)
+
 A classical Cartesian impedance / force controller for robotic surface finishing,
 extended with a **residual reinforcement-learning policy (SAC)** that adapts the
 controller online. Simulated in **MuJoCo** at 1 kHz; ROS 2 integration
 (KUKA `lbr_fri_ros2_stack`) is the next milestone.
 
-![Polishing cell](results/scene.png)
+![Polishing cell](docs/images/scene.png)
 
 > **Status: work in progress.** The simulation, the classical baseline, the
 > evaluation protocol and the RL training pipeline are done. RL training runs
@@ -89,7 +91,7 @@ residual policy is trained on. The impact peak depends mostly on approach speed
 (stiff part: 10 N at 0.5 cm/s, 48 N at 2 cm/s, 90 N at 4 cm/s), so the policy has to
 trade cycle time against impact force; stiffness/damping scaling alone barely changes it.
 
-![Baseline episode](results/baseline_episode.png)
+![Baseline episode](docs/images/baseline_episode.png)
 
 *Baseline on a stiff part with a 1 mm burr: impact spike at first contact (t ≈ 1 s),
 spike and short loss of contact at the burr (t ≈ 5 s).*
@@ -99,8 +101,8 @@ spike and short loss of contact at the burr (t ≈ 5 s).*
 Python 3.10+ on Linux, Windows or macOS.
 
 ```bash
-pip install -r requirements.txt
-python -m pytest -q tests                         # 8 fast checks (~10 s)
+pip install -e ".[rl,dev]"                       # or: pip install -r requirements.txt
+pytest -q                                         # 8 fast checks (~10 s)
 python scripts/run_baseline.py --burr 0.001 --stiff   # one episode + plot in results/
 python scripts/view.py --burr 0.001               # interactive 3D viewer
 python scripts/evaluate.py --episodes 50          # baseline statistics
@@ -108,6 +110,11 @@ python scripts/train_sac.py --steps 300000 --n-envs 4
 python scripts/evaluate.py --episodes 100 --policy runs/sac_residual/final_model.zip
 python scripts/evaluate.py --episodes 100 --policy runs/sac_residual/final_model.zip --shift
 ```
+
+Install in editable mode (`-e`): the package loads the robot models from the `models/`
+folder of the repository. Without the `rl` extra (no PyTorch) the simulation, baseline
+and tests still work. Scripts write their outputs to `results/` and `runs/`, which are
+not tracked by Git.
 
 `--shift` evaluates on conditions outside the training ranges (stiffer part, larger
 pose errors, higher friction, burrs in every episode, more sensor noise).
@@ -127,6 +134,9 @@ iiwa_polish/
   metrics.py              episode metrics, mean ± 95 % CI
 scripts/                  run_baseline, view, train_sac, evaluate
 tests/                    pytest checks (incl. regression tests for contact handling)
+docs/                     images for this README, baseline evaluation table
+.github/workflows/        runs the tests on every push
+pyproject.toml            package definition and dependencies
 ```
 
 ## Modelling notes

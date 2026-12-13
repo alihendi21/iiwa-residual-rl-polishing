@@ -1,14 +1,11 @@
 """Fast checks that the scene, the baseline and the environment work (pytest -q)."""
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from iiwa_polish.env import PolishingEnv  # noqa: E402
-from iiwa_polish.metrics import episode_metrics  # noqa: E402
-from iiwa_polish.task import ParamRanges, PolishingTask, TaskParams  # noqa: E402
+from iiwa_polish.env import PolishingEnv
+from iiwa_polish.metrics import episode_metrics
+from iiwa_polish.task import ParamRanges, PolishingTask, TaskParams
 
 
 @pytest.fixture(scope="module")

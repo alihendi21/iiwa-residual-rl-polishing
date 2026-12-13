@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from dataclasses import asdict
 from pathlib import Path
 
@@ -19,9 +18,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from iiwa_polish.metrics import episode_metrics  # noqa: E402
-from iiwa_polish.task import ParamRanges, Phase, PolishingTask, TaskParams  # noqa: E402
+from iiwa_polish.metrics import episode_metrics
+from iiwa_polish.task import ParamRanges, Phase, PolishingTask, TaskParams
 
 
 def plot_episode(L: dict, title: str, path: Path):

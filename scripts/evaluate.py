@@ -14,16 +14,14 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import sys
 from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from iiwa_polish.env import PolishingEnv  # noqa: E402
-from iiwa_polish.metrics import episode_metrics, format_table, summarize  # noqa: E402
-from iiwa_polish.task import ParamRanges  # noqa: E402
+from iiwa_polish.env import PolishingEnv
+from iiwa_polish.metrics import format_table, summarize
+from iiwa_polish.task import ParamRanges
 
 TEST_SEED_OFFSET = 100_000
 

@@ -7,7 +7,6 @@ python scripts/view.py --policy runs/sac_residual/final_model.zip --random --see
 from __future__ import annotations
 
 import argparse
-import sys
 import time
 from pathlib import Path
 
@@ -15,9 +14,8 @@ import mujoco
 import mujoco.viewer
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from iiwa_polish.env import PolishingEnv  # noqa: E402
-from iiwa_polish.task import ParamRanges, TaskParams  # noqa: E402
+from iiwa_polish.env import PolishingEnv
+from iiwa_polish.task import ParamRanges, TaskParams
 
 
 def main():

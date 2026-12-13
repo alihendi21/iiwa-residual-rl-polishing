@@ -2,6 +2,6 @@ __pycache__/
 *.pyc
 runs/
 .pytest_cache/
-results/*.csv
+results/
 *.egg-info/
 .venv/
