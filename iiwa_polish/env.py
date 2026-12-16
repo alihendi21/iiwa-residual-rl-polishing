@@ -12,6 +12,9 @@ Observation (19, float32): only signals a real cell would have
 
 With ``flange=True`` the task uses the active contact flange; a1 and a2 then scale the
 flange damping and the arm's stroke-regulation gain instead of the arm's normal impedance.
+With ``residual_after_contact=True`` (hybrid mode) the residual is forced to zero until
+contact is detected, so the approach is purely classical and the policy only acts on the
+part.
 
 Reward (per control step; rate-based terms are scaled by k = control_dt / 20 ms so
 the weights mean the same at 50 Hz and 100 Hz):
@@ -52,6 +55,7 @@ class PolishingEnv(gym.Env):
                  fixed_params: TaskParams | None = None,
                  param_overrides: dict | None = None,
                  flange: bool = False,
+                 residual_after_contact: bool = False,
                  control_hz: float = 50.0,
                  max_time: float = 15.0, log: bool = False,
                  w_spike: float = 1.0, w_loss: float = 2.0, w_smooth: float = 0.5,
@@ -59,6 +63,7 @@ class PolishingEnv(gym.Env):
                  w_track: float = 10.0):
         super().__init__()
         self.flange = flange
+        self.residual_after_contact = residual_after_contact
         self.task = PolishingTask(residual_cfg=residual_cfg, control_dt=1.0 / control_hz, log=log,
                                   flange=flange)
         self.k = (1.0 / control_hz) / 0.02
@@ -112,6 +117,8 @@ class PolishingEnv(gym.Env):
 
     def step(self, action):
         a = np.clip(np.asarray(action, dtype=float), -1.0, 1.0)
+        if self.residual_after_contact and self.task.contact_time is None:
+            a = np.zeros(N_ACTIONS)          # hybrid mode: the classical controller approaches
         done = self.task.control_step(a)
         pr = self.task.period
         F = self.task.params.force_ref

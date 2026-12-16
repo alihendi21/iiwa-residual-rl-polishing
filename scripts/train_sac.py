@@ -32,6 +32,10 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("runs/sac_residual"))
     ap.add_argument("--control-hz", type=float, default=50.0, help="policy rate (50 or 100)")
     ap.add_argument("--flange", action="store_true", help="use the active contact flange")
+    ap.add_argument("--rl-after-contact", action="store_true",
+                    help="hybrid mode: classical approach, residual only after contact")
+    ap.add_argument("--approach-speed", type=float, default=None,
+                    help="base approach speed [m/s] (default 0.02; 0.04 for the hybrid flange setup)")
     ap.add_argument("--threads", type=int, default=1,
                     help="PyTorch threads; 1 is fastest for this small network (more threads compete "
                          "with the simulation processes)")
@@ -43,7 +47,11 @@ def main():
     vec_cls = SubprocVecEnv if args.n_envs > 1 else None
     meta = dict(vars(args), out=str(args.out))
     (args.out / "train_config.json").write_text(json.dumps(meta, indent=1))   # evaluate.py reads control_hz
-    env = make_vec_env(lambda: Monitor(PolishingEnv(control_hz=args.control_hz, flange=args.flange)),
+    env = make_vec_env(lambda: Monitor(PolishingEnv(
+                           control_hz=args.control_hz, flange=args.flange,
+                           residual_after_contact=args.rl_after_contact,
+                           param_overrides=({"approach_speed": args.approach_speed}
+                                            if args.approach_speed else None))),
                        n_envs=args.n_envs, seed=args.seed,
                        vec_env_cls=vec_cls)
     model = SAC(

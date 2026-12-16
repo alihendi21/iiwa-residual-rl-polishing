@@ -103,6 +103,41 @@ def summarize(rows: list[dict], keys: list[str] | None = None) -> dict:
     return out
 
 
+HIGHER_IS_BETTER = {"in_band", "removal_min", "completed"}
+
+
+def paired_comparison(rows: list[dict], ref_rows: list[dict], keys: list[str],
+                      n_boot: int = 4000, seed: int = 0) -> dict:
+    """Paired difference (rows - ref_rows) on the same test parts (matched by seed).
+
+    Returns per metric: (mean difference, 95 % bootstrap CI low, high, share of parts on which
+    `rows` is better). Pairing removes the part-to-part variation, so small but consistent
+    differences become visible that unpaired confidence intervals would hide.
+    """
+    ref = {r["seed"]: r for r in ref_rows}
+    rng = np.random.default_rng(seed)
+    out = {}
+    for k in keys:
+        d = np.array([r[k] - ref[r["seed"]][k] for r in rows
+                      if r["seed"] in ref and k in r and k in ref[r["seed"]]
+                      and np.isfinite(r[k]) and np.isfinite(ref[r["seed"]][k])])
+        if len(d) == 0:
+            continue
+        boot = rng.choice(d, size=(n_boot, len(d))).mean(axis=1)
+        lo, hi = np.percentile(boot, [2.5, 97.5])
+        better = np.mean(d > 0) if k in HIGHER_IS_BETTER else np.mean(d < 0)
+        out[k] = (float(d.mean()), float(lo), float(hi), float(better))
+    return out
+
+
+def format_paired(paired: dict, name: str, ref: str) -> str:
+    lines = [f"| metric | {name} − {ref} (mean) | 95 % CI | {name} better on |",
+             "|---|---|---|---|"]
+    for k, (m, lo, hi, b) in paired.items():
+        lines.append(f"| {k} | {m:+.4g} | [{lo:+.3g}, {hi:+.3g}] | {100 * b:.0f} % of parts |")
+    return "\n".join(lines)
+
+
 def format_table(summaries: dict[str, dict]) -> str:
     """Markdown table: one column per controller."""
     names = list(summaries)

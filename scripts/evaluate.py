@@ -10,6 +10,8 @@ python scripts/evaluate.py --episodes 50 --two-stage                       # + t
 python scripts/evaluate.py --episodes 100 --two-stage --policy runs/sac_residual/final_model.zip
 python scripts/evaluate.py --episodes 100 --two-stage --policy ... --shift # out-of-distribution test
 python scripts/evaluate.py --episodes 100 --flange --two-stage --policy runs/sac_flange/final_model.zip
+python scripts/evaluate.py --episodes 100 --flange --two-stage --hybrid \
+    --policy models/policies/sac_flange_200k/policy.zip              # the policy used in the README
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from iiwa_polish.env import PolishingEnv
-from iiwa_polish.metrics import format_table, summarize
+from iiwa_polish.metrics import format_paired, format_table, paired_comparison, summarize
 from iiwa_polish.task import ParamRanges
 
 TEST_SEED_OFFSET = 100_000
@@ -40,6 +42,10 @@ FLANGE_VARIANTS = {
     "approach_4": dict(approach_speed=0.04),
     "approach_8": dict(approach_speed=0.08),
 }
+
+# Hybrid mode: the classical controller approaches (with these settings), the residual policy
+# acts only after contact.
+HYBRID_APPROACH = {True: FLANGE_VARIANTS["approach_4"], False: TWO_STAGE["two_stage_4_1"]}
 
 # Conditions outside the training ranges (sim-to-sim robustness check)
 SHIFTED = ParamRanges(offset_y=(-0.008, 0.008), offset_z=(-0.008, 0.008),
@@ -66,6 +72,9 @@ def main():
                     help="also evaluate the hand-tuned variants (two-stage approach; with --flange: "
                          "faster approaches)")
     ap.add_argument("--flange", action="store_true", help="use the active contact flange")
+    ap.add_argument("--hybrid", action="store_true",
+                    help="also evaluate the policy in hybrid mode (classical approach, residual "
+                         "only after contact)")
     ap.add_argument("--control-hz", type=float, default=None,
                     help="policy rate; default: read from the policy's train_config.json, else 50")
     ap.add_argument("--out", type=Path, default=Path("results"))
@@ -86,8 +95,16 @@ def main():
             raise SystemExit(f"policy was trained with flange={cfg.get('flange', False)}; "
                              f"evaluate it {'with' if cfg.get('flange') else 'without'} --flange")
         hz = args.control_hz or float(cfg.get("control_hz", 50.0))
-        controllers["residual_sac"] = (PolishingEnv(ranges=ranges, control_hz=hz, log=True, flange=fl),
-                                       SAC.load(args.policy, device="cpu"))
+        policy = SAC.load(args.policy, device="cpu")
+        trained_hybrid = bool(cfg.get("rl_after_contact", False))
+        ov = {"approach_speed": cfg["approach_speed"]} if cfg.get("approach_speed") else None
+        controllers["residual_sac"] = (PolishingEnv(ranges=ranges, control_hz=hz, log=True, flange=fl,
+                                                    residual_after_contact=trained_hybrid,
+                                                    param_overrides=ov), policy)
+        if args.hybrid and not trained_hybrid:
+            controllers["residual_sac_hybrid"] = (
+                PolishingEnv(ranges=ranges, control_hz=hz, log=True, flange=fl,
+                             residual_after_contact=True, param_overrides=HYBRID_APPROACH[fl]), policy)
         print(f"policy runs at {hz:g} Hz, flange={fl}")
 
     rows = {name: [] for name in controllers}
@@ -115,14 +132,17 @@ def main():
     table = format_table(summaries)
     header = (f"Evaluation ({tag} conditions, {args.episodes} episodes, test seeds "
               f"{TEST_SEED_OFFSET}..{TEST_SEED_OFFSET + args.episodes - 1}); mean ± 95% CI\n\n")
-    (args.out / f"eval_{tag}_summary.md").write_text(header + table + "\n")
-    print(header + table)
-    if "residual_sac" in summaries:
-        s = summaries["residual_sac"]
-        for ref in [n for n in summaries if n != "residual_sac"]:
-            b = summaries[ref]
-            rel = {k: 100 * (s[k][0] - b[k][0]) / b[k][0] for k in keys if b[k][0] != 0}
-            print(f"\nresidual_sac vs. {ref} [%]:", json.dumps({k: round(v, 1) for k, v in rel.items()}))
+    text = header + table + "\n"
+    # paired comparison: every policy controller against every classical controller
+    policies = [n for n in rows if n.startswith("residual_sac")]
+    classical = [n for n in rows if not n.startswith("residual_sac")]
+    for pol in policies:
+        for ref in classical:
+            pc = paired_comparison(rows[pol], rows[ref], keys)
+            text += (f"\n### Paired difference {pol} − {ref} (same {args.episodes} parts, "
+                     f"bootstrap 95 % CI)\n\n" + format_paired(pc, pol, ref) + "\n")
+    (args.out / f"eval_{tag}_summary.md").write_text(text)
+    print(text)
 
 
 def policy_config(policy_path: Path) -> dict:

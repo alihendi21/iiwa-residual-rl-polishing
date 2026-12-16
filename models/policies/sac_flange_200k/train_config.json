@@ -1,0 +1,12 @@
+{
+ "steps": 300000,
+ "n_envs": 14,
+ "seed": 0,
+ "out": "runs/sac_flange",
+ "control_hz": 100.0,
+ "flange": true,
+ "threads": 1,
+ "tensorboard": false,
+ "note": "checkpoint after 199,976 of 300,000 steps (training stopped early); trained with the approach controlled by the policy, evaluated in hybrid mode with --hybrid",
+ "steps_trained": 199976
+}

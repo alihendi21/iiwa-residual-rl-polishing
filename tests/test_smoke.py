@@ -1,5 +1,7 @@
 """Fast checks that the scene, the baseline and the environment work (pytest -q)."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -140,3 +142,30 @@ def test_flange_env_api():
     for _ in range(5):
         obs, r, term, trunc, _ = env.step(env.action_space.sample())
         assert np.isfinite(r) and env.observation_space.contains(obs)
+
+
+def test_hybrid_mode_keeps_classical_approach():
+    """With residual_after_contact the policy cannot change anything before contact."""
+    params = TaskParams(approach_speed=0.04)
+    times = []
+    for hybrid, action in ((False, 0.0), (True, 1.0)):
+        env = PolishingEnv(fixed_params=params, flange=True, residual_after_contact=hybrid, log=True)
+        env.reset(seed=3)
+        while env.task.contact_time is None:
+            env.step(np.full(4, action))
+        times.append(env.task.contact_time)
+    assert times[0] == times[1]
+
+
+def test_stored_policy_runs():
+    pytest.importorskip("stable_baselines3")
+    from stable_baselines3 import SAC
+    path = Path(__file__).resolve().parent.parent / "models" / "policies" / "sac_flange_200k" / "policy.zip"
+    policy = SAC.load(path, device="cpu")
+    env = PolishingEnv(flange=True, control_hz=100, residual_after_contact=True,
+                       param_overrides=dict(approach_speed=0.04))
+    obs, _ = env.reset(seed=0)
+    for _ in range(200):
+        a, _ = policy.predict(obs, deterministic=True)
+        obs, r, term, trunc, _ = env.step(a)
+        assert np.isfinite(r)
