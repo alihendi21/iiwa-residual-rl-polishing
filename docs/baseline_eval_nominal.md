@@ -1,14 +1,18 @@
 Evaluation (nominal conditions, 50 episodes, test seeds 100000..100049); mean ± 95% CI
 
-| metric | baseline |
-|---|---|
-| force_rmse | 0.44 ± 0.13 |
-| force_mae | 0.082 ± 0.013 |
-| in_band | 0.996 ± 0.0014 |
-| impact_peak | 25.6 ± 3.6 |
-| sweep_peak | 23.2 ± 5.4 |
-| contact_loss_ms | 7.1 ± 2.3 |
-| approach_time | 1.03 ± 0.042 |
-| cycle_time | 7.98 ± 0.042 |
-| lateral_err_max_mm | 0.38 ± 0.024 |
-| completed | 1 |
+| metric | baseline | two_stage_4_1 | two_stage_4_0.75 |
+|---|---|---|---|
+| force_rmse | 0.44 ± 0.13 | 0.44 ± 0.13 | 0.438 ± 0.13 |
+| force_mae | 0.082 ± 0.013 | 0.0819 ± 0.013 | 0.0819 ± 0.013 |
+| in_band | 0.996 ± 0.0014 | 0.996 ± 0.0014 | 0.996 ± 0.0014 |
+| impact_peak | 26.5 ± 4 | 15.2 ± 1.8 | 12.4 ± 0.93 |
+| sweep_peak | 23.2 ± 5.4 | 23.3 ± 5.4 | 23.1 ± 5.4 |
+| contact_loss_ms | 7.1 ± 2.3 | 7.06 ± 2.2 | 7.08 ± 2.3 |
+| approach_time | 1.03 ± 0.042 | 1.15 ± 0.08 | 1.43 ± 0.11 |
+| cycle_time | 7.98 ± 0.042 | 8.1 ± 0.08 | 8.38 ± 0.11 |
+| lateral_err_max_mm | 0.38 ± 0.024 | 0.377 ± 0.024 | 0.377 ± 0.024 |
+| removal_cv | 0.0164 ± 0.004 | 0.0164 ± 0.004 | 0.0164 ± 0.004 |
+| removal_out_of_band | 0.00226 ± 0.0021 | 0.00235 ± 0.0021 | 0.00218 ± 0.002 |
+| removal_min | 0.937 ± 0.02 | 0.936 ± 0.021 | 0.937 ± 0.02 |
+| removal_max | 1.08 ± 0.019 | 1.08 ± 0.02 | 1.08 ± 0.019 |
+| completed | 1 | 1 | 1 |

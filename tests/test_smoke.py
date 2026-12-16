@@ -58,6 +58,85 @@ def test_env_api():
     env = PolishingEnv()
     check_env(env, skip_render_check=True)
     obs, _ = env.reset(seed=0)
-    assert obs.shape == (17,)
+    assert obs.shape == (19,)
     obs, r, term, trunc, _ = env.step(env.action_space.sample())
     assert np.isfinite(r)
+
+
+def test_two_stage_approach_lowers_impact(task):
+    stiff = dict(contact_timeconst=0.005)
+    m_const = episode_metrics(task.run_baseline(TaskParams(**stiff)), 10.0)
+    m_two = episode_metrics(task.run_baseline(TaskParams(
+        approach_speed=0.04, approach_slow_zone=0.008, approach_slow_speed=0.0075, **stiff)), 10.0)
+    assert m_two["impact_peak"] < 0.6 * m_const["impact_peak"]
+
+
+def test_policy_rate_does_not_change_baseline():
+    """At zero action, a 100 Hz policy loop must give exactly the 50 Hz result."""
+    params = ParamRanges().sample(np.random.default_rng(5))
+    forces = []
+    for hz in (50, 100):
+        env = PolishingEnv(fixed_params=params, control_hz=hz, log=True)
+        env.reset(seed=2)
+        while True:
+            obs, _, term, trunc, _ = env.step(np.zeros(env.action_space.shape))
+            assert env.observation_space.contains(obs)
+            if term or trunc:
+                break
+        forces.append(env.task.log_arrays()["f_true"])
+    np.testing.assert_allclose(forces[0], forces[1], atol=1e-9)
+
+
+def test_impact_before_contact_detection_is_penalized():
+    """Regression test: a fast approach must not hide its impact force from the reward."""
+    params = TaskParams(contact_timeconst=0.005)
+    returns = []
+    for a3 in (0.0, 1.0):                      # nominal vs. 2.8x approach speed
+        env = PolishingEnv(fixed_params=params)
+        env.reset(seed=0)
+        total = 0.0
+        while env.task.phase < 2:              # until the sweep starts
+            _, r, term, trunc, _ = env.step(np.array([0, 0, 0, a3]))
+            total += r
+            if term or trunc:
+                break
+        returns.append(total)
+    assert returns[1] < returns[0]             # rushing in is worse despite the shorter approach
+
+
+@pytest.fixture(scope="module")
+def flange_task():
+    return PolishingTask(flange=True)
+
+
+def test_flange_force_measurement_unbiased(flange_task):
+    """Regression test: the F/T tare must use the weight at rest (flange head settles at reset)."""
+    m = episode_metrics(flange_task.run_baseline(TaskParams()), 10.0)
+    assert m["completed"]
+    assert m["force_rmse"] < 0.3
+
+
+def test_flange_absorbs_impact_and_burr(task, flange_task):
+    hard = TaskParams(contact_timeconst=0.005, burr_height=0.001)
+    rigid = episode_metrics(task.run_baseline(hard), 10.0)
+    flange = episode_metrics(flange_task.run_baseline(hard), 10.0)
+    assert flange["impact_peak"] < 0.4 * rigid["impact_peak"]
+    assert flange["sweep_peak"] < 0.4 * rigid["sweep_peak"]
+    assert flange["contact_loss_ms"] == 0
+
+
+def test_removal_metric_sees_the_burr(task):
+    clean = episode_metrics(task.run_baseline(TaskParams()), 10.0, sweep_speed=0.05)
+    burr = episode_metrics(task.run_baseline(TaskParams(burr_height=0.001, contact_timeconst=0.005)),
+                           10.0, sweep_speed=0.05)
+    assert clean["removal_cv"] < 0.015
+    assert burr["removal_cv"] > 2 * clean["removal_cv"]
+
+
+def test_flange_env_api():
+    env = PolishingEnv(flange=True)
+    obs, _ = env.reset(seed=0)
+    assert obs.shape == (19,)
+    for _ in range(5):
+        obs, r, term, trunc, _ = env.step(env.action_space.sample())
+        assert np.isfinite(r) and env.observation_space.contains(obs)

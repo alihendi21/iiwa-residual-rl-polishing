@@ -7,9 +7,13 @@ from .task import Phase
 
 SIM_DT = 1e-3
 CONTACT_LOSS_N = 0.5   # N, below this the tool counts as lifted off
+PAD_WIDTH = 0.010      # m, width of the polishing contact patch along the path (removal model)
+LEAD = 0.03            # m, lead-in/lead-out at both path ends excluded from the removal metrics
+REMOVAL_BAND = 0.2     # removal within +/-20 % of nominal counts as "evenly polished"
 
 
-def episode_metrics(L: dict, force_ref: float, band: float = 0.2) -> dict:
+def episode_metrics(L: dict, force_ref: float, band: float = 0.2,
+                    sweep_speed: float | None = None) -> dict:
     """Metrics of one episode from ``PolishingTask.log_arrays()``.
 
     All force metrics use the ground-truth contact force from the simulator,
@@ -18,7 +22,6 @@ def episode_metrics(L: dict, force_ref: float, band: float = 0.2) -> dict:
     ph = L["phase"]
     f = L["f_true"]
     sw = ph == Phase.SWEEP
-    ct = ph == Phase.CONTACT
     completed = bool(sw.any() and ph[-1] == Phase.DONE)
     out = {"completed": completed}
     if not sw.any():
@@ -29,15 +32,61 @@ def episode_metrics(L: dict, force_ref: float, band: float = 0.2) -> dict:
         force_mae=float(np.mean(np.abs(e))),
         in_band=float(np.mean(np.abs(e) <= band * force_ref)),      # share of sweep within +/-20 %
         sweep_peak=float(f[sw].max()),
-        impact_peak=float(f[ct].max()) if ct.any() else float("nan"),
-        impact_overshoot=float(f[ct].max() / force_ref - 1.0) if ct.any() else float("nan"),
+        # everything before the sweep: the impact can peak before contact is detected
+        impact_peak=float(f[ph < Phase.SWEEP].max()),
+        impact_overshoot=float(f[ph < Phase.SWEEP].max() / force_ref - 1.0),
         contact_loss_ms=float(np.sum(f[sw] < CONTACT_LOSS_N) * SIM_DT * 1e3),
         lateral_err_max_mm=float(np.abs(L["lateral_err"][sw]).max() * 1e3),
         tau_rms=float(np.sqrt(np.mean(L["tau"][sw] ** 2))),
         approach_time=float(L["t"][np.argmax(ph >= Phase.CONTACT)]),   # s until first contact
         cycle_time=float(L["t"][-1]),
     )
+    if sweep_speed is not None and "arc_true" in L:
+        out.update(removal_metrics(L, force_ref, sweep_speed))
     return out
+
+
+def removal_profile(L: dict, force_ref: float, sweep_speed: float, bin_size: float = 0.001):
+    """Material removal along the path (Preston's law) from the logged contact force.
+
+    Preston: removal rate dh/dt = k_p * p * v_rel. With a rotating polishing pad, the relative
+    speed v_rel is set by the spindle and is constant, and the pressure is p = F / A. So the
+    depth removed at a point of the path is proportional to the integral of the contact force
+    over the time the pad (width PAD_WIDTH) is over that point. The result is normalized by the
+    removal of an ideal pass (force_ref at sweep_speed), so 1.0 = nominal, 0 = not polished.
+    Returns (bin centres [m along the path], normalized removal).
+    """
+    ph, f, arc = L["phase"], L["f_true"], L["arc_true"]
+    sw = ph == Phase.SWEEP
+    if not sw.any():
+        return np.array([]), np.array([])
+    lo, hi = arc[sw].min(), arc[sw].max()
+    edges = np.arange(lo, hi + bin_size, bin_size)
+    n = len(edges)
+    diff = np.zeros(n + 1)
+    use = (ph == Phase.CONTACT) | sw
+    a, w = arc[use], f[use] * SIM_DT
+    i0 = np.clip(np.searchsorted(edges, a - PAD_WIDTH / 2), 0, n)
+    i1 = np.clip(np.searchsorted(edges, a + PAD_WIDTH / 2), 0, n)
+    np.add.at(diff, i0, w)
+    np.add.at(diff, i1, -w)
+    removal = np.cumsum(diff)[:n]
+    nominal = force_ref * PAD_WIDTH / sweep_speed
+    return edges, removal / nominal
+
+
+def removal_metrics(L: dict, force_ref: float, sweep_speed: float) -> dict:
+    x, h = removal_profile(L, force_ref, sweep_speed)
+    if len(x) == 0:
+        return {}
+    inner = (x > x[0] + LEAD) & (x < x[-1] - LEAD)
+    h = h[inner]
+    return dict(
+        removal_cv=float(h.std() / h.mean()),                       # unevenness (0 = perfectly even)
+        removal_out_of_band=float(np.mean(np.abs(h - 1.0) > REMOVAL_BAND)),  # share of the path
+        removal_min=float(h.min()),                                  # least polished spot
+        removal_max=float(h.max()),                                  # most polished spot
+    )
 
 
 def summarize(rows: list[dict], keys: list[str] | None = None) -> dict:

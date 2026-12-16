@@ -9,6 +9,18 @@ The controller only knows the *nominal* workpiece geometry. The *true*
 workpiece (pose offset, contact stiffness, friction) is randomized at reset and
 is never shown to the controller or the policy.
 
+Active contact flange (``flange=True``)
+---------------------------------------
+A housing on the robot wrist carries a light tool head (0.3 kg) on a 25 mm slide driven by a
+fast force actuator, like the compliant flanges used in industrial polishing cells. The arm
+only positions the housing; the flange produces the contact force. Because the moving mass
+is small, impacts and burrs cause much smaller force spikes than with a rigid tool.
+* approach: the head is pushed against its outer end stop with a small preload;
+* contact is detected when the stroke drops (head pushed in) or the wrist force rises;
+* flange force = force command (PI loop on the wrist F/T force) + gravity compensation of the
+  head - virtual damping on the stroke velocity;
+* the arm slowly moves its set-point so that the head stays at mid-stroke (stroke regulation).
+
 Contact model
 -------------
 Normal contact uses MuJoCo's soft contact (condim=1) with a mass-normalized
@@ -32,6 +44,7 @@ from .controller import (CartesianImpedanceController, ForceGains, ImpedanceGain
 from .geometry import CylinderSurface
 
 MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "polishing_scene.xml"
+MODEL_PATH_FLANGE = MODEL_PATH.parent / "polishing_scene_flange.xml"
 TIP_RADIUS = 0.012
 WORKPIECE_X = 0.60      # x of the path plane (cylinder axis is along world x)
 WORKPIECE_TOP_Z = 0.25  # nominal z of the highest surface point
@@ -61,6 +74,11 @@ class TaskParams:
     sweep_length: float = 0.30     # m
     approach_speed: float = 0.02   # m/s
     approach_height: float = 0.02  # m above the nominal surface
+    # Two-stage approach (hand-tuned comparison controller): below `approach_slow_zone`
+    # (distance above the nominal surface) the tool moves at `approach_slow_speed`.
+    # approach_slow_zone = 0 disables it (constant approach speed, the default baseline).
+    approach_slow_zone: float = 0.0    # m
+    approach_slow_speed: float = 0.005 # m/s
     burr_height: float = 0.0       # m, 0 = no burr
     burr_position: float = 0.5     # where the burr sits along the sweep (0 = start, 1 = end)
 
@@ -92,12 +110,25 @@ class ParamRanges:
 
 
 @dataclass
+class FlangeGains:
+    preload: float = 2.0          # N, pushes the head against its end stop while approaching
+    damping: float = 20.0         # Ns/m, virtual damping on the stroke velocity
+    stroke_max: float = 0.025     # m, outer end stop
+    stroke_target: float = 0.0125 # m, mid-stroke (the arm keeps the head here)
+    stroke_gain: float = 3.0      # 1/s, arm set-point correction per metre of stroke error
+    detect_stroke: float = 0.0005 # m, contact detected when the head is pushed in this far
+
+
+@dataclass
 class ResidualConfig:
     """How a residual action a in [-1, 1]^4 changes the classical controller."""
     force_ff_frac: float = 0.5        # a0: extra force feed-forward, +/- frac * force_ref
     log2_k_normal: float = 1.0        # a1: normal stiffness scaled by 2**(a1 * this)
     log2_d_normal: float = 1.0        # a2: normal damping scaled by 2**(a2 * this)
     log2_approach_speed: float = 1.5  # a3: approach speed scaled by 2**(a3 * this), i.e. 0.35x .. 2.8x
+    # With the flange, a1 and a2 act on the flange instead of the arm's normal impedance:
+    #   a1: flange damping scaled by 2**(a1 * log2_k_normal)
+    #   a2: stroke-regulation gain scaled by 2**(a2 * log2_d_normal)
 
 
 N_ACTIONS = 4
@@ -107,12 +138,19 @@ class PolishingTask:
     def __init__(self, imp_gains: ImpedanceGains | None = None,
                  force_gains: ForceGains | None = None,
                  residual_cfg: ResidualConfig | None = None,
-                 control_dt: float = 0.02, log: bool = True):
-        self.m = mujoco.MjModel.from_xml_path(str(MODEL_PATH))
+                 control_dt: float = 0.02, log: bool = True,
+                 flange: bool = False, flange_gains: FlangeGains | None = None):
+        self.flange = flange
+        self.fg = flange_gains or FlangeGains()
+        self.m = mujoco.MjModel.from_xml_path(str(MODEL_PATH_FLANGE if flange else MODEL_PATH))
         self.d = mujoco.MjData(self.m)
         self.dt = self.m.opt.timestep
         self.substeps = int(round(control_dt / self.dt))
-        self.ctrl = CartesianImpedanceController(self.m, imp_gains)
+        # the arm controls the tip (rigid tool) or the mid-stroke tip position (flange)
+        self.ctrl_site_name = "tcp_nominal" if flange else "tcp"
+        self.ctrl = CartesianImpedanceController(self.m, imp_gains, site=self.ctrl_site_name)
+        # extra distance of the tip beyond the controlled point while the head is fully extended
+        self.ext = (self.fg.stroke_max - self.fg.stroke_target) if flange else 0.0
         self.fpi = NormalForcePI(force_gains, self.dt)
         self.res_cfg = residual_cfg or ResidualConfig()
         self.log_enabled = log
@@ -123,6 +161,7 @@ class PolishingTask:
         self.tip_geom = mid(mujoco.mjtObj.mjOBJ_GEOM, "tool_tip")
         self.ft_site = mid(mujoco.mjtObj.mjOBJ_SITE, "ft_site")
         self.tcp_site = mid(mujoco.mjtObj.mjOBJ_SITE, "tcp")
+        self.ctrl_site = mid(mujoco.mjtObj.mjOBJ_SITE, self.ctrl_site_name)
         self.f_adr = self.m.sensor_adr[mid(mujoco.mjtObj.mjOBJ_SENSOR, "ft_force")]
         self._jacp = np.zeros((3, self.m.nv))
         self.rng = np.random.default_rng(0)
@@ -143,13 +182,16 @@ class PolishingTask:
         self.phi_start = -0.5 * L / R
         self.phi_end = 0.5 * L / R
 
-        # initial joint configuration from IK: TCP above the first path point
+        # initial joint configuration from IK: tip approach_height above the first path point
+        # (with the flange the head starts fully extended, ext beyond the controlled point)
         n0 = self.nominal.normal(self.phi_start)
-        p0 = self.nominal.point(self.phi_start) + (TIP_RADIUS + p.approach_height) * n0
+        p0 = self.nominal.point(self.phi_start) + (TIP_RADIUS + p.approach_height + self.ext) * n0
         R0 = self.nominal.tool_orientation(self.phi_start)
         mujoco.mj_resetData(self.m, self.d)
         q0 = self._ik(p0, R0)
         self.d.qpos[:7] = q0
+        if self.flange:
+            self.d.qpos[7] = self.fg.stroke_max
         self.d.qvel[:] = 0
         self.ctrl.q_posture = q0.copy()
         self.f_tare = self._tare()
@@ -160,7 +202,8 @@ class PolishingTask:
         self.t_phase = 0.0
         self.phi = self.phi_start
         self.s = 0.0                    # arc length travelled in the sweep
-        self.normal_offset = p.approach_height
+        self.normal_offset = p.approach_height + self.ext
+        self.stroke = self.fg.stroke_max if self.flange else 0.0
         self.f_meas = 0.0
         self.f_filt = 0.0
         self.f_cmd = 0.0
@@ -172,7 +215,8 @@ class PolishingTask:
         self.period = {}
         self.logs = {k: [] for k in ("t", "phase", "f_meas", "f_filt", "f_ref", "f_cmd",
                                      "f_true", "dist_true", "lateral_err", "path_err",
-                                     "k_normal", "d_normal", "residual", "tau")}
+                                     "k_normal", "d_normal", "residual", "tau", "stroke",
+                                     "phi_true", "arc_true")}
         mujoco.mj_forward(self.m, self.d)
         return self
 
@@ -210,11 +254,11 @@ class PolishingTask:
             d.qpos[:7] = q
             mujoco.mj_kinematics(m, d)
             mujoco.mj_comPos(m, d)
-            err = np.concatenate([p_des - d.site_xpos[self.tcp_site],
-                                  rotation_error(R_des, d.site_xmat[self.tcp_site].reshape(3, 3))])
+            err = np.concatenate([p_des - d.site_xpos[self.ctrl_site],
+                                  rotation_error(R_des, d.site_xmat[self.ctrl_site].reshape(3, 3))])
             if np.linalg.norm(err) < 1e-8:
                 break
-            mujoco.mj_jacSite(m, d, jacp, jacr, self.tcp_site)
+            mujoco.mj_jacSite(m, d, jacp, jacr, self.ctrl_site)
             J = np.vstack([jacp[:, :7], jacr[:, :7]])
             q = np.clip(q + J.T @ np.linalg.solve(J @ J.T + 1e-3 * np.eye(6), err), lo, hi)
         if np.linalg.norm(err) > 1e-4:
@@ -222,12 +266,14 @@ class PolishingTask:
         return q
 
     def _tare(self):
-        """Free-space F/T reading in world frame under gravity compensation (tool weight)."""
-        d = self.d
-        mujoco.mj_forward(self.m, d)
-        d.ctrl[:7] = d.qfrc_bias[:7]
-        mujoco.mj_forward(self.m, d)
-        return self._ft_world()
+        """F/T reading at rest in free air, in the world frame: the weight of everything below
+        the sensor. (Taring is done at rest on a real cell; evaluating it in a single
+        mj_forward call would include the flange head settling against its end stop.)"""
+        body = self.m.site_bodyid[self.ft_site]
+        mujoco.mj_forward(self.m, self.d)
+        if self.flange:                     # head held against its end stop with the preload
+            self.d.ctrl[7] = self.d.act[0] = self.d.qfrc_bias[7] + self.fg.preload
+        return -self.m.body_subtreemass[body] * self.m.opt.gravity
 
     def _ft_world(self):
         Rs = self.d.site_xmat[self.ft_site].reshape(3, 3)
@@ -276,10 +322,12 @@ class PolishingTask:
         pr = self.period
         pr["steps"] += 1
         pr["f_filt_max"] = max(pr["f_filt_max"], self.f_filt)
+        # peak true force in ANY phase: the impact at first contact happens a few ms before
+        # the controller detects contact, i.e. still in the approach phase
+        pr["f_true_max"] = max(pr["f_true_max"], self.f_normal_true)
         if self.phase in (Phase.CONTACT, Phase.SWEEP):
             pr["contact_steps"] += 1
             pr["f_true_sq_err"] += ((self.f_normal_true - self.f_ref) / self.params.force_ref) ** 2
-            pr["f_true_max"] = max(pr["f_true_max"], self.f_normal_true)
             if self.phase == Phase.SWEEP and self.f_normal_true < 0.5:
                 pr["loss_steps"] += 1
 
@@ -297,8 +345,15 @@ class PolishingTask:
         # --- residual action (zero = pure classical controller)
         a = self.residual
         rc = self.res_cfg
-        k_n = self.ctrl.g.k_normal * 2 ** (a[1] * rc.log2_k_normal)
-        d_n = self.ctrl.g.d_normal * 2 ** (a[2] * rc.log2_d_normal)
+        fg = self.fg
+        if self.flange:     # a1/a2 act on the flange; the arm keeps its normal impedance
+            k_n, d_n = self.ctrl.g.k_normal, self.ctrl.g.d_normal
+            d_flange = fg.damping * 2 ** (a[1] * rc.log2_k_normal)
+            k_stroke = fg.stroke_gain * 2 ** (a[2] * rc.log2_d_normal)
+            self.stroke, stroke_vel = float(d.qpos[7]), float(d.qvel[7])
+        else:
+            k_n = self.ctrl.g.k_normal * 2 ** (a[1] * rc.log2_k_normal)
+            d_n = self.ctrl.g.d_normal * 2 ** (a[2] * rc.log2_d_normal)
         f_res = a[0] * rc.force_ff_frac * p.force_ref
 
         # --- phase logic / reference generation
@@ -306,18 +361,24 @@ class PolishingTask:
         f_cmd = 0.0
         v_d = np.zeros(3)
         if self.phase == Phase.APPROACH:
-            v_app = p.approach_speed * 2 ** (a[3] * rc.log2_approach_speed)
+            slow = p.approach_slow_zone > 0 and self.normal_offset <= p.approach_slow_zone
+            v_base = p.approach_slow_speed if slow else p.approach_speed
+            v_app = v_base * 2 ** (a[3] * rc.log2_approach_speed)
             self.normal_offset -= v_app * self.dt
             v_d = -v_app * n_nom
-            if self.f_filt > 1.0 and self.t > 0.1:      # contact detected
+            pushed_in = self.flange and self.stroke < fg.stroke_max - fg.detect_stroke
+            if (self.f_filt > 1.0 or pushed_in) and self.t > 0.1:      # contact detected
                 self.phase, self.t_phase = Phase.CONTACT, 0.0
                 self.contact_time = self.t
-            elif self.normal_offset < -0.02:          # missed the surface: stop
+            elif self.normal_offset - self.ext < -0.02:          # missed the surface: stop
                 self.phase = Phase.DONE
         if self.phase in (Phase.CONTACT, Phase.SWEEP):
             ramp = min(1.0, self.t_phase / 0.3) if self.phase == Phase.CONTACT else 1.0
-            f_ref = ramp * p.force_ref
+            f_start = fg.preload if self.flange else 0.0       # the flange already pushes the preload
+            f_ref = f_start + ramp * (p.force_ref - f_start)
             f_cmd = self.fpi.compute(f_ref, self.f_filt) + f_res
+            if self.flange:   # stroke regulation: the arm follows the head back to mid-stroke
+                self.normal_offset += k_stroke * (fg.stroke_target - self.stroke) * self.dt
             if self.phase == Phase.CONTACT and self.t_phase > 0.8:
                 self.phase, self.t_phase = Phase.SWEEP, 0.0
         if self.phase == Phase.SWEEP:
@@ -335,6 +396,12 @@ class PolishingTask:
             R=self.nominal.tool_orientation(self.phi), v=v_d, n=n_nom,
             f_normal=max(0.0, f_cmd), k_normal=k_n, d_normal=d_n)
         d.ctrl[:7] = self.ctrl.compute(d, target)
+        if self.flange:
+            if self.phase == Phase.APPROACH or self.contact_time is None:
+                f_flange = fg.preload
+            else:
+                f_flange = max(0.0, f_cmd) - d_flange * stroke_vel
+            d.ctrl[7] = d.qfrc_bias[7] + f_flange
         self.v_normal = float(n_nom @ (self.ctrl.jacp[:, :7] @ d.qvel[:7]))
         mujoco.mj_step2(m, d)
 
@@ -363,6 +430,9 @@ class PolishingTask:
         lg["d_normal"].append(d_n)
         lg["residual"].append(self.residual.copy())
         lg["tau"].append(self.d.ctrl[:7].copy())
+        lg["stroke"].append(self.stroke)
+        lg["phi_true"].append(phi_true)
+        lg["arc_true"].append(self.true.radius * phi_true)   # position along the surface [m]
 
     def log_arrays(self) -> dict:
         return {k: np.asarray(v) for k, v in self.logs.items()}

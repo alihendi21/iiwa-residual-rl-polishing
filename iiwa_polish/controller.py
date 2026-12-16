@@ -56,7 +56,7 @@ class CartesianImpedanceController:
         self.nv = 7
         self.jacp = np.zeros((3, model.nv))
         self.jacr = np.zeros((3, model.nv))
-        self.tau_limit = model.actuator_ctrlrange[:, 1].copy()
+        self.tau_limit = model.actuator_ctrlrange[:7, 1].copy()   # arm joints only
         self.q_posture = np.zeros(self.nv)
 
     def compute(self, d: mujoco.MjData, t: ImpedanceTarget) -> np.ndarray:

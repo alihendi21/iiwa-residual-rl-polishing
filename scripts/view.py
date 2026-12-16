@@ -2,11 +2,13 @@
 
 python scripts/view.py                       # classical baseline, default part
 python scripts/view.py --burr 0.001           # with a 1 mm burr
+python scripts/view.py --burr 0.001 --flange  # with the active contact flange
 python scripts/view.py --policy runs/sac_residual/final_model.zip --random --seed 4
 """
 from __future__ import annotations
 
 import argparse
+import json
 import time
 from pathlib import Path
 
@@ -25,14 +27,18 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--burr", type=float, default=0.0)
     ap.add_argument("--slowmo", type=float, default=1.0, help="2 = half speed")
+    ap.add_argument("--flange", action="store_true", help="use the active contact flange")
     args = ap.parse_args()
 
     fixed = None if args.random else TaskParams(burr_height=args.burr)
-    env = PolishingEnv(fixed_params=fixed, ranges=ParamRanges())
+    env = PolishingEnv(fixed_params=fixed, ranges=ParamRanges(), flange=args.flange)
     policy = None
     if args.policy:
         from stable_baselines3 import SAC
         policy = SAC.load(args.policy, device="cpu")
+        hz = float(json.loads((args.policy.parent / "train_config.json").read_text()).get("control_hz", 50)) \
+            if (args.policy.parent / "train_config.json").exists() else 50.0
+        env = PolishingEnv(fixed_params=fixed, ranges=ParamRanges(), flange=args.flange, control_hz=hz)
 
     obs, _ = env.reset(seed=args.seed)
     m, d = env.task.m, env.task.d
