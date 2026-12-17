@@ -2,124 +2,125 @@
 
 [![tests](https://github.com/alihendi21/iiwa-residual-rl-polishing/actions/workflows/tests.yml/badge.svg)](https://github.com/alihendi21/iiwa-residual-rl-polishing/actions/workflows/tests.yml)
 
-Robotic polishing with a torque-controlled KUKA LBR iiwa 14 in **MuJoCo** (1 kHz), comparing
-three ways to keep a constant contact force on parts whose pose, stiffness and defects are
-unknown:
+Robotic sanding/polishing with a torque-controlled KUKA LBR iiwa 14 in **MuJoCo** (1 kHz):
+a random-orbit sander with an **80 mm foam pad** sweeps over curved parts whose pose, tilt,
+foam hardness and defects are unknown, and the controller has to keep a constant contact
+force *and* an even pressure under the pad. Three setups are compared:
 
-1. **Arm only**: Cartesian impedance control + PI force loop, rigid tool;
+1. **Arm only**: Cartesian impedance control + PI force loop + tilt alignment, rigid mount;
 2. **Arm + active contact flange**: a light, force-controlled tool head on a 25 mm slide,
    as used in industrial polishing cells, with classical control;
 3. **Residual reinforcement learning (SAC)**: a learned correction on top of the classical
    flange controller, active once the tool touches the part.
 
 All controllers are compared on the same 100 held-out randomized parts, with paired
-statistics and a material-removal (Preston) model as an end-of-task quality measure.
+statistics and a 2D material-removal (Preston) map as an end-of-task quality measure.
 ROS 2 integration (KUKA `lbr_fri_ros2_stack`) is the next milestone.
 
 ![Polishing cell](docs/images/scene.png)
 
-> All results are from simulation. ROS 2 integration and the visual demo are in progress.
+> All results are from simulation. **Version 2 (foam pad)**: classical results below; the
+> RL residual for the pad is being retrained. Version 1 used a ball-shaped tool; its results,
+> including the RL residual, are kept in [Version 1](#version-1-ball-tool).
 
 ## Why this problem
 
-Polishing, grinding and deburring need a constant contact force on parts whose exact pose,
-stiffness and surface defects are not known in advance. Steady sliding is easy for a well-tuned
-force controller; the transients are hard:
+Sanding, polishing and deburring need a constant contact force on parts whose exact pose and
+surface defects are not known in advance. With a flat pad, the force alone is not enough:
 
+* **pad alignment**: a part tilted by 2° lifts one edge of an 80 mm pad off the surface, and
+  the other edge does all the work (uneven finish), although the total force is correct;
+* **curvature**: a flat pad on a curved part only touches along a strip, more so on tight curves;
 * **first contact**: the moving robot carries momentum into the part and the force spikes;
-* **burrs / weld seams**: a 1 mm bump causes a force spike and a short loss of contact;
-* **unknown conditions**: part pose errors of a few mm, stiffness from compliant pads to hard
-  metal, friction coefficients from 0.1 to 0.8.
+* **burrs / weld seams**: the pad presses harder on the ridge and lifts off around it;
+* **unknown conditions**: pose errors of a few mm, foam hardness (wear), friction 0.1–0.8.
 
-## Main results
+## Main results (foam pad, classical control)
 
-100 held-out randomized parts, mean ± 95 % CI. Each column is the best-tuned version of
-its setup (fastest approach without extra impact).
+100 held-out randomized parts, mean ± 95 % CI. Full tables:
+[arm only](docs/eval_pad_arm_nominal.md) · [arm + flange](docs/eval_pad_flange_nominal.md).
 
-| | arm only (two-stage approach) | arm + flange (classical) | arm + flange + RL residual |
-|---|---|---|---|
-| force RMSE during sweep [N] | 0.45 ± 0.09 | 0.082 ± 0.008 | **0.068 ± 0.006** |
-| impact peak at first contact [N] (reference 10 N) | 14.8 ± 1.2 | 10.3 | 10.3 |
-| peak force during sweep (burrs) [N] | 23.6 ± 3.8 | 10.8 ± 0.2 | 10.8 ± 0.2 |
-| contact loss during sweep [ms] | 7.3 ± 1.6 | 0 | 0 |
-| polishing unevenness (removal CV) | 1.72 % | 1.64 % | **1.43 %** |
-| most over-polished spot (1.0 = nominal) | 1.09 | 1.08 | **1.06** |
-| cycle time [s] | 8.08 | **7.45** | **7.45** |
+| | arm only, 2 cm/s | arm only, 4 cm/s | arm + flange, 4 cm/s | arm + flange, 8 cm/s |
+|---|---|---|---|---|
+| force RMSE during sweep [N] | 0.079 ± 0.006 | 0.089 ± 0.006 | **0.054 ± 0.004** | 0.053 ± 0.004 |
+| impact peak at first contact [N] (reference 10 N) | 11.9 | 14.5 | **10.5** | 13.6 ± 0.9 |
+| peak force during sweep [N] | 10.2 | 10.4 | **10.1** | 10.2 |
+| cycle time [s] | 7.96 | 7.45 | **7.45** | 7.16 |
+| left/right removal imbalance | 0.24 % | 0.24 % | 0.29 % | 0.29 % |
+| polishing unevenness along the path (CV) | 2.2 % | 2.2 % | 2.2 % | 2.2 % |
 
-**Effect of the RL residual**, paired on the same 100 parts (flange + RL minus classical
-flange, bootstrap 95 % CI):
+**Tilt alignment** (paired on the same 100 parts, arm + flange):
 
-| | nominal parts | out-of-range parts (`--shift`) |
+| | without tilt alignment | with tilt alignment |
 |---|---|---|
-| force RMSE | −17 % [−20, −14 %], better on 98 % of parts | −18 % [−19, −17 %], better on 100 % |
-| polishing unevenness | −13 % [−15, −10 %], better on 100 % | −14 % [−15, −14 %], better on 100 % |
-| path outside ±20 % removal | 0.05 % → 0 % | 1.16 % → 0.39 % |
-| most over-polished spot | 1.077 → 1.065 | 1.19 → 1.15 |
-| peak force at burrs | +0.02 N (negligible) | −0.05 N (not significant) |
-| cycle time | unchanged | unchanged |
+| left/right removal imbalance | 122 % ± 14 % | **0.29 %** |
+| offset of the pressure centre from the pad centre [mm] | 11.7 ± 1.2 | **0.6** |
+| polishing unevenness along the path (CV) | **1.7 %** | 2.2 % |
+| path outside ±20 % removal | **0 %** | 0.45 % |
+| force RMSE [N] | 0.054 | 0.055 |
+
+![Removal map](docs/images/removal_tilt_alignment.png)
+
+*Material removal on a part tilted by 2° with a 1 mm burr (1.0 = nominal; dashed: evaluated
+strip). Top: without tilt alignment the pad polishes only one side. Bottom: with tilt
+alignment the strip is even; the burr ridge gets extra removal, as it should.*
 
 ### Findings
 
-1. **With the arm alone, the transients are limited by physics, not by tuning.** The impact
-   depends almost only on approach speed (stiff part: 10 N at 0.5 cm/s, 48 N at 2 cm/s,
-   90 N at 4 cm/s), and a hand-tuned two-stage approach already halves it. Burr spikes and
-   contact loss barely change when the force-loop gains are varied by a factor of 8, on soft
-   or stiff parts: a 30 kg arm cannot follow a 1 mm bump within milliseconds. A residual
-   policy on the arm alone did not beat the two-stage approach.
-2. **An active contact flange removes these limits.** The moving mass at the contact drops to
-   0.3 kg, so impacts stay at the reference force, burr peaks shrink from 24 N to 11 N, the
-   tool never lifts off, and the approach can be twice as fast.
-3. **On top of the flange, the RL residual makes the polishing more even.** Acting only after
-   contact (the classical controller approaches), it reduces the force error by 17 % and the
-   removal unevenness by 13 % at equal cycle time, mostly by handling burrs better. On
-   harder, out-of-range parts the gain holds or grows (−18 %, −14 %, two thirds fewer
-   off-target spots). The absolute differences are small, because the classical flange
-   controller already works close to the sensor-noise limit.
-4. **Letting the policy also control the approach was a mistake.** Given approach speed as an
-   action, it learned a slow approach (1.7 s instead of 0.5 s) for no measurable benefit. The
-   hybrid mode (`--hybrid`) keeps the classical approach and uses the policy only on the part.
-5. **Short force spikes hardly change the polishing result.** Material removal integrates the
-   force while the pad passes a point, so millisecond spikes average out. Spikes still matter
-   for surface damage, so both peak force and removal are reported.
-
-The lesson for a real cell: choose the compliance of the hardware first; learning then
-refines a controller that already works, rather than compensating for mechanics that
-prevent it.
+1. **With a flat pad, the pad's orientation matters as much as the force.** On randomly
+   tilted parts (±2°), the force controller alone keeps 10 N but the pressure centre sits
+   12 mm off-centre on average and one side of the strip is polished more than twice as much
+   as the other. Measuring the contact moment with the wrist F/T sensor and turning the tool
+   until it vanishes removes the imbalance almost completely (122 % → 0.3 %).
+2. **Tilt alignment has a cost, and it is a good target for learning.** When the pad crosses a
+   burr, the ridge produces a moment too, and the alignment turns the pad away from it. This
+   makes the removal along the path less even (CV 1.7 % → 2.2 %). A fixed gain cannot avoid
+   this: higher gains centre the pressure faster but react more to burrs (scanned 0.25–4×).
+   The residual policy now gets the alignment gain as an action.
+3. **The foam takes most of the impact.** With the ball tool, the arm alone produced 25 N
+   impacts at 2 cm/s; with the foam pad it stays at 12 N. The flange still keeps the force
+   lower and steadier (RMSE −32 %) and allows a 4 cm/s approach without any extra impact.
+4. **Material removal shows what force plots miss.** The total force was correct in every
+   case above, yet the finish differed a lot. The 2D removal map is the end-of-task quality
+   measure.
 
 ## Control architecture
 
 ```
-                 100 Hz                                 1 kHz
- F/T sensor,  ┌────────────┐  Δforce, 2 gains    ┌───────────────────────────────┐  torques  ┌───────────────┐
- encoders,    │ SAC policy │  (after contact) ─► │ PI force loop (surface normal) │ ────────► │ iiwa 14       │
- stroke,      └────────────┘    (residual)       │ + Cartesian impedance (arm)    │           │ [+ flange]    │
- nominal path                                    │ + flange force / stroke reg.   │ ◄──────── │ (MuJoCo)      │
-                                                 └───────────────────────────────┘ q,q̇,F/T,s └───────────────┘
+                 100 Hz                                  1 kHz
+ F/T sensor,  ┌────────────┐  Δforce, gains,       ┌───────────────────────────────┐  torques  ┌───────────────┐
+ encoders,    │ SAC policy │  tilt-align gain  ─►  │ PI force loop (surface normal) │ ────────► │ iiwa 14       │
+ stroke,      └────────────┘  (after contact)      │ + tilt alignment (F/T moment)  │           │ + [flange]    │
+ nominal path                                      │ + Cartesian impedance (arm)    │ ◄──────── │ + foam pad    │
+                                                   │ + flange force / stroke reg.   │ q,q̇,F/T,s │ (MuJoCo)      │
+                                                   └───────────────────────────────┘           └───────────────┘
 ```
 
 * **Arm** (`iiwa_polish/controller.py`): Cartesian impedance control with separate tangential
   and normal stiffness/damping, orientation control, gravity and Coriolis compensation and a
   nullspace posture task, sent as joint torques (as on the real iiwa through FRI). An outer PI
   loop on the measured normal force (wrist F/T sensor, tared, low-pass filtered) sets the force.
-* **Active contact flange** (`--flange`, `iiwa_polish/task.py`): housing on the wrist, 0.3 kg
-  tool head on a 25 mm slide, force actuator with a 5 ms lag. While approaching, the head is
-  pushed against its outer end stop with 2 N; contact is detected when it is pushed in. Then
-  the flange produces the force (PI command + gravity compensation of the head − virtual
-  damping), and the arm only positions the housing, slowly moving its set-point so that the
-  head stays at mid-stroke.
-* **Residual policy** (`iiwa_polish/env.py`): 4 actions in [-1, 1] at 50 or 100 Hz — extra
+* **Tilt alignment** (`iiwa_polish/task.py`): the contact moment about the pad centre is
+  computed from the wrist F/T force and torque (minus the tool's weight, which depends on the
+  tool orientation), filtered at 20 Hz, and integrated into a small orientation correction
+  (moment → rotation rate, at most 4°). The arm is stiff in rotation (150 Nm/rad) while the foam
+  produces at most ~0.4 Nm, so the pad cannot align passively; this outer loop does it.
+* **Active contact flange** (`--flange`): housing on the wrist, 0.45 kg sander head on a 25 mm
+  slide, force actuator with a 5 ms lag. While approaching, the head is pushed against its
+  outer end stop with 2 N; contact is detected when it is pushed in. Then the flange produces
+  the force (PI command + gravity compensation of the head − virtual damping), and the arm
+  only positions the housing, keeping the head at mid-stroke.
+* **Residual policy** (`iiwa_polish/env.py`): 5 actions in [-1, 1] at 50 or 100 Hz — extra
   force (±50 %), two gain scalings (arm: normal stiffness and damping; flange: flange damping
-  and stroke-regulation gain, 0.5–2×) and approach speed (0.35–2.8×, unused in hybrid mode).
-  An all-zero action is exactly the classical controller. The observation contains only
-  signals a real cell has (F/T sensor, joint encoders, flange stroke, nominal path from CAD).
+  and stroke-regulation gain, 0.5–2×), approach speed (unused in hybrid mode) and the
+  tilt-alignment gain (0.25–4×). An all-zero action is exactly the classical controller. The
+  observation contains only signals a real cell has (F/T force and moment, joint encoders,
+  flange stroke, nominal path from CAD).
 * **Reward**: force-tracking error, quadratic penalty on force spikes above 1.2× the
-  reference, contact loss, approach time, residual size after contact and action jumps.
-  Spikes count in every phase: the first-contact impact peaks a few ms *before* contact is
-  detected, and an early version that only counted spikes after detection taught the policy
-  to rush into the part (40 N impacts). Rate-based terms are scaled with the policy period.
+  reference (in every phase: the impact peaks a few ms *before* contact is detected), contact
+  loss, approach time, residual size after contact and action jumps.
 * **Training**: Stable-Baselines3 SAC, two hidden layers of 256, 14 parallel environments,
-  one gradient update per sample. The policy in `models/policies/sac_flange_200k` was trained
-  for 200k steps (about 70 min on a 16-core laptop CPU).
+  one gradient update per sample.
 
 ## Task, randomization and metrics
 
@@ -130,7 +131,8 @@ workpiece at 5 cm/s. Every episode draws new, hidden conditions:
 |---|---|---|
 | curvature radius | 0.3 – 1.0 m | 0.3 – 1.0 m |
 | part pose error (normal / along path) | ±5 mm / ±5 mm | ±8 mm / ±8 mm |
-| contact stiffness (MuJoCo time constant) | 5 – 40 ms (~90 – 5600 N/mm) | 3 – 6 ms (stiffer) |
+| part tilt (one side higher) | ±2° | ±3° |
+| foam compression modulus (pad hardness, wear) | 20 – 60 kPa (10 – 30 N/mm) | 60 – 100 kPa |
 | friction coefficient | 0.1 – 0.8 | 0.6 – 1.0 |
 | burr / weld seam | 0.3 – 1.5 mm, 50 % of parts | 1 – 2 mm, every part |
 | F/T sensor noise (std) | 0.1 – 0.4 N | 0.3 – 0.6 N |
@@ -140,49 +142,57 @@ same parts and sensor noise, so differences are evaluated pairwise (bootstrap CI
 difference and the share of parts on which one controller is better). Force metrics use the
 true contact force from the simulator.
 
-**Material removal (Preston's law).** The removal rate is proportional to pressure × relative
-speed. With a rotating pad the relative speed is constant, so the depth removed at a point of
-the path is proportional to the contact force integrated over the time the pad (10 mm wide)
-passes it. The profile is normalized to an ideal pass (1.0 = nominal), the first and last
-3 cm (lead-in/out) are excluded, and the episode reports the unevenness (coefficient of
-variation), the share of the path outside ±20 %, and the least and most polished spots.
+**Foam pad contact** (`iiwa_polish/pad.py`). The pad is a bed of independent springs (a
+*Winkler foundation*, the standard model for compliant polishing pads): 150 points of equal
+area on the pad face, each pushing back with `a · E/h · (δ + τ·δ̇)` when compressed by δ
+(E: foam modulus, h = 10 mm thickness), plus regularized Coulomb friction per point. The sum
+of the point forces and moments is applied to the tool body as an external wrench, so the
+wrist F/T sensor measures it like a real sensor. Curvature, tilt and burrs change the
+pressure distribution by themselves.
 
-## Detailed results
+**Material removal (Preston's law).** Removal rate ∝ pressure × relative speed; with a
+random-orbit sander the relative speed is set by the orbit and nearly constant, so the depth
+at a point of the part is the pressure integrated over time. It is accumulated on a 2 mm grid
+on the part (1.0 = nominal force spread evenly over the pad width). Metrics on the strip
+|u| ≤ 30 mm, without the first and last 5 cm: unevenness along the path (CV), left/right
+imbalance (|right − left| / mean of the two 15 mm side bands), share outside ±20 %, least
+and most polished spots, and the extra removal on the burr ridge (the ridge itself is left out
+of the evenness metrics: removing it is the point of deburring).
 
-Full tables with all metrics and all paired comparisons:
-[arm only](docs/eval_arm_nominal.md) ·
-[flange, nominal parts](docs/eval_flange_nominal.md) ·
-[flange, out-of-range parts](docs/eval_flange_shifted.md)
+![Episode with the flange](docs/images/pad_episode_flange.png)
 
-**Arm only** (100 test parts):
+*One episode with the flange on a part tilted by 2° with a 1 mm burr at t ≈ 5 s. Bottom: at
+first contact the pressure centre sits 36 mm off-centre (only the edge of the pad touches);
+the tilt alignment turns the tool by 2° within about 0.5 s and the pressure stays centred.*
 
-| metric | constant 2 cm/s | two-stage 4 → 1 cm/s | two-stage 4 → 0.75 cm/s |
+## Version 1: ball tool
+
+The first version used a 24 mm ball as the polishing tool (single contact point), with MuJoCo
+soft contacts and part stiffness from compliant to hard (90 – 5600 N/mm). It is still
+available with `--tool ball`, and its results are reproducible. Real sanding cells use flat
+pads, which is why version 2 switched to the foam pad.
+
+| (100 test parts) | arm only (two-stage approach) | arm + flange (classical) | arm + flange + RL residual |
 |---|---|---|---|
-| force RMSE during sweep [N] | 0.45 ± 0.09 | 0.45 ± 0.09 | 0.45 ± 0.09 |
-| impact peak at first contact [N] | 25.5 ± 2.7 | 14.8 ± 1.2 | 12.3 ± 0.7 |
-| peak force during sweep (burrs) [N] | 23.5 ± 3.8 | 23.6 ± 3.8 | 23.5 ± 3.8 |
-| contact loss during sweep [ms] | 7.4 ± 1.6 | 7.3 ± 1.6 | 7.4 ± 1.6 |
-| approach time [s] | 1.02 ± 0.03 | 1.13 ± 0.05 | 1.40 ± 0.07 |
-| removal unevenness (CV) | 1.72 % | 1.72 % | 1.72 % |
+| force RMSE during sweep [N] | 0.45 ± 0.09 | 0.082 ± 0.008 | **0.068 ± 0.006** |
+| impact peak at first contact [N] | 14.8 ± 1.2 | 10.3 | 10.3 |
+| peak force during sweep (burrs) [N] | 23.6 ± 3.8 | 10.8 ± 0.2 | 10.8 ± 0.2 |
+| contact loss during sweep [ms] | 7.3 ± 1.6 | 0 | 0 |
+| polishing unevenness (removal CV) | 1.72 % | 1.64 % | **1.43 %** |
+| cycle time [s] | 8.08 | **7.45** | **7.45** |
 
-**Arm + flange** (same 100 test parts):
+* With the arm alone, transients were limited by physics, not tuning: a 30 kg arm cannot
+  follow a 1 mm bump within milliseconds; burr spikes barely changed when the force gains
+  were varied by 8×. The active flange (0.3 kg moving mass) removed these limits.
+* The RL residual on top of the flange (hybrid mode: classical approach, residual after
+  contact) reduced the force error by 17 % [14, 20 %] and the removal unevenness by 13 %
+  [10, 15 %] at equal cycle time, paired on the same 100 parts; on out-of-range parts by
+  18 % and 14 %. Letting the policy also control the approach made it learn a slow approach
+  for no benefit, hence the hybrid mode.
 
-| metric | classical 2 cm/s | classical 4 cm/s | classical 8 cm/s | RL residual (also controls approach) | RL residual after contact (hybrid) |
-|---|---|---|---|---|---|
-| force RMSE during sweep [N] | 0.083 ± 0.008 | 0.082 ± 0.008 | 0.080 ± 0.008 | 0.069 ± 0.006 | 0.068 ± 0.006 |
-| impact peak at first contact [N] | 10.4 | 10.3 | 12.0 ± 0.7 | 10.3 | 10.3 |
-| peak force during sweep (burrs) [N] | 10.8 ± 0.2 | 10.8 ± 0.2 | 10.8 ± 0.2 | 10.8 ± 0.2 | 10.8 ± 0.2 |
-| approach time [s] | 1.01 | 0.50 | 0.25 | 1.71 | 0.50 |
-| removal unevenness (CV) | 1.63 % | 1.64 % | 1.62 % | 1.43 % | 1.43 % |
-| most over-polished spot | 1.08 | 1.08 | 1.08 | 1.06 | 1.06 |
-
-![Arm only](docs/images/baseline_episode.png)
-
-![With flange](docs/images/baseline_episode_flange.png)
-
-*Same stiff part with a 1 mm burr. Arm only (top): impact spike at first contact and a spike
-plus loss of contact at the burr (t ≈ 5 s). With the flange (bottom): the head retracts by
-about 0.7 mm at the burr and the force stays close to 10 N.*
+Full tables: [arm only](docs/eval_arm_nominal.md) ·
+[flange, nominal](docs/eval_flange_nominal.md) · [flange, out-of-range](docs/eval_flange_shifted.md).
+Stored policy: `models/policies/sac_flange_200k` (ball tool, flange, 100 Hz, hybrid).
 
 ## Getting started
 
@@ -190,16 +200,19 @@ Python 3.10+ on Linux, Windows or macOS.
 
 ```bash
 pip install -e ".[rl,dev]"                       # or: pip install -r requirements.txt
-pytest -q                                         # 17 fast checks (~20 s)
-python scripts/view.py --burr 0.001 [--flange]    # interactive 3D viewer
-python scripts/run_baseline.py --burr 0.001 --stiff [--flange]   # one episode + plot in results/
+pytest -q                                         # 29 fast checks (~1 min)
+python scripts/view.py --tilt 2 --burr 0.001 [--flange]          # interactive 3D viewer
+python scripts/run_baseline.py --tilt 2 --burr 0.001 [--flange] [--no-align]   # plots in results/
 
-# reproduce the flange results with the stored policy (about 10 min each)
-python scripts/evaluate.py --episodes 100 --flange --two-stage --hybrid --policy models/policies/sac_flange_200k/policy.zip
-python scripts/evaluate.py --episodes 100 --flange --two-stage --hybrid --shift --policy models/policies/sac_flange_200k/policy.zip
+# classical comparison, foam pad (about 15 min each)
+python scripts/evaluate.py --episodes 100 --two-stage [--flange] [--shift]
 
-# train a new policy (hybrid mode, classical approach at 4 cm/s)
-python scripts/train_sac.py --steps 300000 --n-envs 14 --control-hz 100 --flange --rl-after-contact --approach-speed 0.04 --out runs/<name>
+# train the residual policy for the pad (hybrid mode, classical approach at 4 cm/s)
+python scripts/train_sac.py --steps 200000 --n-envs 14 --control-hz 100 --flange --rl-after-contact --approach-speed 0.04 --out runs/sac_pad_flange
+python scripts/evaluate.py --episodes 100 --flange --two-stage --policy runs/sac_pad_flange/final_model.zip
+
+# version 1 (ball tool) with the stored policy
+python scripts/evaluate.py --episodes 100 --flange --two-stage --hybrid --tool ball --policy models/policies/sac_flange_200k/policy.zip
 ```
 
 Install in editable mode (`-e`): the package loads the robot models from the `models/` folder.
@@ -212,14 +225,16 @@ for this small network. Outputs go to `results/` and `runs/`, which are not trac
 ```
 models/
   kuka_iiwa_14/              MuJoCo Menagerie model (BSD-3, unchanged)
-  iiwa14_torque.xml          torque-controlled iiwa 14 + rigid polishing tool + wrist F/T sensor
-  iiwa14_flange.xml          same robot with the active contact flange
+  iiwa14_pad.xml             torque-controlled iiwa 14 + orbital sander with 80 mm foam pad + wrist F/T
+  iiwa14_pad_flange.xml      same robot with the active contact flange carrying the sander head
+  iiwa14_torque.xml, iiwa14_flange.xml   version 1 (ball tool)
   polishing_scene*.xml       cells with the randomized workpiece and burr
-  policies/sac_flange_200k/  trained residual policy used for the results above
+  policies/sac_flange_200k/  trained residual policy of version 1 (ball tool)
 iiwa_polish/
-  geometry.py                workpiece surface and path
+  geometry.py                workpiece surface (tilt, burr ridge) and path
   controller.py              Cartesian impedance controller, PI force loop
-  task.py                    1 kHz simulation, phases, flange control, randomization, friction
+  pad.py                     foam pad contact model (Winkler foundation), 2D removal map
+  task.py                    1 kHz simulation, phases, flange control, tilt alignment, randomization
   env.py                     Gymnasium environment for the residual policy (incl. hybrid mode)
   metrics.py                 episode metrics, material removal, CIs, paired comparison
 scripts/                     view, run_baseline, train_sac, evaluate
@@ -231,9 +246,16 @@ docs/                        README images, full evaluation tables
 
 * **Robot**: MuJoCo Menagerie `kuka_iiwa_14` with position servos replaced by torque motors
   (iiwa 14 R820 torque limits), plus small joint damping and rotor armature.
-* **Friction**: normal contact uses MuJoCo soft contacts; sliding friction is applied as a
-  regularized Coulomb force at the tool tip. MuJoCo's built-in frictional contact made the
-  rigid spherical tip bounce at ~50 Hz while sliding, a simulation artefact.
+* **Pad contact outside MuJoCo's solver**: many rigid contact points of a flat disc on a curved
+  part are prone to solver artefacts, and MuJoCo has no distributed compliant contact. The
+  foam model computes the wrench itself and applies it to the tool body; a test checks that
+  the wrist sensor measures it. The orbit of the sander is not simulated (it sets the relative
+  speed in Preston's law, see above).
+* **Part tilt pivots about the top line of the part**, so the polished strip stays in the path
+  plane; a first version tilted about the cylinder axis and shifted the strip sideways.
+* **Friction (ball tool)**: normal contact uses MuJoCo soft contacts; sliding friction is
+  applied as a regularized Coulomb force at the tool tip. MuJoCo's built-in frictional contact
+  made the rigid spherical tip bounce at ~50 Hz while sliding, a simulation artefact.
 * **Collision midphase disabled**: the workpiece is resized and moved at every reset, and
   MuJoCo's precomputed per-body bounding volumes would then miss contacts.
 * **Sensor tare**: the F/T sensor is tared with the static weight below it. Taring in a single
@@ -249,9 +271,12 @@ docs/                        README images, full evaluation tables
 - [x] Reward rework, 100 Hz policy, hand-tuned two-stage baselines
 - [x] Active contact flange with classical control; material-removal metric
 - [x] Residual SAC on the flange; hybrid mode; nominal and out-of-range evaluation (paired)
+- [x] Version 2: 80 mm foam pad (distributed contact), part tilt, tilt alignment from the F/T
+      moment, 2D removal map
+- [ ] Residual SAC for the foam pad (incl. tilt-alignment gain); out-of-range evaluation
 - [ ] ROS 2 (Jazzy): controller and policy as nodes with `lbr_fri_ros2_stack` /
       `ros2_control`, loop-timing measurements
-- [ ] Demo: force arrow and colored polishing trail in the viewer, side-by-side video
+- [ ] Demo: force arrow and the removal map as a colored trail in the viewer, side-by-side video
 - [ ] Optional: train directly in hybrid mode; harder regimes (faster sweeps)
 
 ## References

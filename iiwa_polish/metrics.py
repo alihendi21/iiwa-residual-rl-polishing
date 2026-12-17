@@ -10,6 +10,12 @@ CONTACT_LOSS_N = 0.5   # N, below this the tool counts as lifted off
 PAD_WIDTH = 0.010      # m, width of the polishing contact patch along the path (removal model)
 LEAD = 0.03            # m, lead-in/lead-out at both path ends excluded from the removal metrics
 REMOVAL_BAND = 0.2     # removal within +/-20 % of nominal counts as "evenly polished"
+# foam pad (2D removal map)
+PAD_LEAD = 0.05        # m, excluded at both path ends (pad radius + 1 cm: dwell at start/end)
+PAD_BAND = 0.03        # m, polished strip used for the metrics: |u| <= 30 mm of the 80 mm pad
+PAD_SIDE = (0.015, 0.03)  # m, the two side bands compared for the left/right imbalance
+BURR_EXCLUDE = 0.005   # m, the burr ridge itself (+/-5 mm) is left out of the evenness metrics:
+                       # extra removal there is the point of deburring; the dip around it counts
 
 
 def episode_metrics(L: dict, force_ref: float, band: float = 0.2,
@@ -41,9 +47,54 @@ def episode_metrics(L: dict, force_ref: float, band: float = 0.2,
         approach_time=float(L["t"][np.argmax(ph >= Phase.CONTACT)]),   # s until first contact
         cycle_time=float(L["t"][-1]),
     )
-    if sweep_speed is not None and "arc_true" in L:
+    if "removal_map" in L:
+        out.update(pad_removal_metrics(L))
+        cop = L["cop"][sw]
+        out.update(cop_offset_mm=float(np.mean(np.hypot(cop[:, 0], cop[:, 1]))) * 1e3)
+    elif sweep_speed is not None and "arc_true" in L:
         out.update(removal_metrics(L, force_ref, sweep_speed))
     return out
+
+
+def pad_removal_region(L: dict):
+    """Removal map of the foam pad restricted to the evaluated region.
+    Returns (s [m], u [m], depth (len(s), len(u)))."""
+    s, u, D = L["removal_s"], L["removal_u"], L["removal_map"]
+    s0, s1 = L["removal_s_range"]
+    rows = (s >= s0 + PAD_LEAD) & (s <= s1 - PAD_LEAD)
+    cols = np.abs(u) <= PAD_BAND + 1e-9
+    return s[rows], u[cols], D[np.ix_(rows, cols)]
+
+
+def pad_removal_metrics(L: dict) -> dict:
+    """Quality of the polished strip from the 2D removal map (1.0 = nominal removal).
+
+    removal_cv:   unevenness along the path (std/mean of the across-strip average)
+    removal_asym: left/right imbalance across the strip, |right - left| / mean (a tilted pad)
+    removal_out_of_band, removal_min, removal_max: of the along-path profile, as for the ball
+    burr_removal: mean removal on the burr ridge (only parts with a burr; higher = burr ground
+                  down faster). The ridge is left out of the other metrics.
+    """
+    s, u, D = pad_removal_region(L)
+    if D.size == 0:
+        return {}
+    out = {}
+    burr_s = float(L.get("removal_burr_s", np.nan))
+    if np.isfinite(burr_s):
+        on_burr = np.abs(s - burr_s) <= BURR_EXCLUDE
+        out["burr_removal"] = float(D[on_burr].mean()) if on_burr.any() else float("nan")
+        D = D[~on_burr]
+    prof = D.mean(axis=1)
+    right = D[:, (u >= PAD_SIDE[0]) & (u <= PAD_SIDE[1] + 1e-9)].mean()
+    left = D[:, (u <= -PAD_SIDE[0]) & (u >= -PAD_SIDE[1] - 1e-9)].mean()
+    return dict(
+        out,
+        removal_cv=float(prof.std() / prof.mean()),
+        removal_asym=float(abs(right - left) / D.mean()),
+        removal_out_of_band=float(np.mean(np.abs(prof - 1.0) > REMOVAL_BAND)),
+        removal_min=float(prof.min()),
+        removal_max=float(prof.max()),
+    )
 
 
 def removal_profile(L: dict, force_ref: float, sweep_speed: float, bin_size: float = 0.001):
@@ -103,7 +154,7 @@ def summarize(rows: list[dict], keys: list[str] | None = None) -> dict:
     return out
 
 
-HIGHER_IS_BETTER = {"in_band", "removal_min", "completed"}
+HIGHER_IS_BETTER = {"in_band", "removal_min", "burr_removal", "completed"}
 
 
 def paired_comparison(rows: list[dict], ref_rows: list[dict], keys: list[str],

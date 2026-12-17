@@ -10,8 +10,13 @@ python scripts/evaluate.py --episodes 50 --two-stage                       # + t
 python scripts/evaluate.py --episodes 100 --two-stage --policy runs/sac_residual/final_model.zip
 python scripts/evaluate.py --episodes 100 --two-stage --policy ... --shift # out-of-distribution test
 python scripts/evaluate.py --episodes 100 --flange --two-stage --policy runs/sac_flange/final_model.zip
-python scripts/evaluate.py --episodes 100 --flange --two-stage --hybrid \
-    --policy models/policies/sac_flange_200k/policy.zip              # the policy used in the README
+python scripts/evaluate.py --episodes 100 --flange --two-stage --hybrid --tool ball \
+    --policy models/policies/sac_flange_200k/policy.zip              # the ball-tool policy
+python scripts/evaluate.py --episodes 100 --two-stage                # foam pad, arm only
+python scripts/evaluate.py --episodes 100 --flange --two-stage --policy runs/sac_pad_flange/final_model.zip
+
+The foam pad (``--tool pad``) is the default. With the pad, ``--two-stage`` adds the
+comparison controllers of PAD_VARIANTS (no tilt alignment, faster approaches).
 """
 from __future__ import annotations
 
@@ -25,7 +30,7 @@ import numpy as np
 
 from iiwa_polish.env import PolishingEnv
 from iiwa_polish.metrics import format_paired, format_table, paired_comparison, summarize
-from iiwa_polish.task import ParamRanges
+from iiwa_polish.task import ParamRanges, TiltGains
 
 TEST_SEED_OFFSET = 100_000
 
@@ -43,15 +48,38 @@ FLANGE_VARIANTS = {
     "approach_8": dict(approach_speed=0.08),
 }
 
+# Foam pad (arm only and with the flange): the foam takes most of the impact, so the
+# comparison controllers approach faster; "no_tilt_align" switches the tilt alignment off.
+PAD_VARIANTS = {
+    "no_tilt_align": dict(tilt_align=False),
+    "approach_4": dict(approach_speed=0.04),
+    "approach_8": dict(approach_speed=0.08),
+}
+
 # Hybrid mode: the classical controller approaches (with these settings), the residual policy
 # acts only after contact.
-HYBRID_APPROACH = {True: FLANGE_VARIANTS["approach_4"], False: TWO_STAGE["two_stage_4_1"]}
+HYBRID_APPROACH = {("ball", True): FLANGE_VARIANTS["approach_4"],
+                   ("ball", False): TWO_STAGE["two_stage_4_1"],
+                   ("pad", True): PAD_VARIANTS["approach_4"],
+                   ("pad", False): PAD_VARIANTS["approach_4"]}
 
 # Conditions outside the training ranges (sim-to-sim robustness check)
 SHIFTED = ParamRanges(offset_y=(-0.008, 0.008), offset_z=(-0.008, 0.008),
                       log10_contact_timeconst=(np.log10(0.003), np.log10(0.006)),
                       friction=(0.6, 1.0), burr_probability=1.0, burr_height=(0.001, 0.002),
-                      force_noise=(0.3, 0.6))
+                      force_noise=(0.3, 0.6),
+                      # pad only: steeper tilt and a harder (worn) foam pad
+                      tilt=(np.radians(-3.0), np.radians(3.0)), pad_modulus=(60e3, 100e3))
+
+
+def make_env(ranges, tool, flange, overrides=None, **kw) -> PolishingEnv:
+    """Environment for one controller; ``overrides`` may contain tilt_align=False."""
+    ov = dict(overrides or {})
+    align = ov.pop("tilt_align", True)
+    env = PolishingEnv(ranges=ranges, log=True, flange=flange, tool=tool,
+                       param_overrides=ov or None, **kw)
+    env.task.tg = TiltGains(enabled=align)
+    return env
 
 
 def run_episode(env: PolishingEnv, seed: int, policy=None) -> dict:
@@ -72,6 +100,7 @@ def main():
                     help="also evaluate the hand-tuned variants (two-stage approach; with --flange: "
                          "faster approaches)")
     ap.add_argument("--flange", action="store_true", help="use the active contact flange")
+    ap.add_argument("--tool", choices=("pad", "ball"), default="pad")
     ap.add_argument("--hybrid", action="store_true",
                     help="also evaluate the policy in hybrid mode (classical approach, residual "
                          "only after contact)")
@@ -82,30 +111,32 @@ def main():
 
     ranges = SHIFTED if args.shift else ParamRanges()
     # name -> (environment, policy or None)
-    fl = args.flange
-    controllers = {"baseline": (PolishingEnv(ranges=ranges, log=True, flange=fl), None)}
+    fl, tool = args.flange, args.tool
+    controllers = {"baseline": (make_env(ranges, tool, fl), None)}
     if args.two_stage:
-        for name, ov in (FLANGE_VARIANTS if fl else TWO_STAGE).items():
-            controllers[name] = (PolishingEnv(ranges=ranges, param_overrides=ov, log=True,
-                                              flange=fl), None)
+        variants = PAD_VARIANTS if tool == "pad" else (FLANGE_VARIANTS if fl else TWO_STAGE)
+        for name, ov in variants.items():
+            controllers[name] = (make_env(ranges, tool, fl, ov), None)
     if args.policy is not None:
         from stable_baselines3 import SAC
         cfg = policy_config(args.policy)
         if bool(cfg.get("flange", False)) != fl:
             raise SystemExit(f"policy was trained with flange={cfg.get('flange', False)}; "
                              f"evaluate it {'with' if cfg.get('flange') else 'without'} --flange")
+        if cfg.get("tool", "ball") != tool:   # policies from before the pad used the ball tool
+            raise SystemExit(f"policy was trained with --tool {cfg.get('tool', 'ball')}; "
+                             f"evaluate it with the same tool")
         hz = args.control_hz or float(cfg.get("control_hz", 50.0))
         policy = SAC.load(args.policy, device="cpu")
         trained_hybrid = bool(cfg.get("rl_after_contact", False))
         ov = {"approach_speed": cfg["approach_speed"]} if cfg.get("approach_speed") else None
-        controllers["residual_sac"] = (PolishingEnv(ranges=ranges, control_hz=hz, log=True, flange=fl,
-                                                    residual_after_contact=trained_hybrid,
-                                                    param_overrides=ov), policy)
+        controllers["residual_sac"] = (make_env(ranges, tool, fl, ov, control_hz=hz,
+                                                residual_after_contact=trained_hybrid), policy)
         if args.hybrid and not trained_hybrid:
             controllers["residual_sac_hybrid"] = (
-                PolishingEnv(ranges=ranges, control_hz=hz, log=True, flange=fl,
-                             residual_after_contact=True, param_overrides=HYBRID_APPROACH[fl]), policy)
-        print(f"policy runs at {hz:g} Hz, flange={fl}")
+                make_env(ranges, tool, fl, HYBRID_APPROACH[(tool, fl)], control_hz=hz,
+                         residual_after_contact=True), policy)
+        print(f"policy runs at {hz:g} Hz, flange={fl}, tool={tool}")
 
     rows = {name: [] for name in controllers}
     for i in range(args.episodes):
@@ -117,17 +148,21 @@ def main():
         if (i + 1) % 10 == 0:
             print(f"{i + 1}/{args.episodes} episodes")
 
-    tag = ("flange_" if fl else "") + ("shifted" if args.shift else "nominal")
+    tag = ("pad_" if tool == "pad" else "") + ("flange_" if fl else "") + \
+        ("shifted" if args.shift else "nominal")
     args.out.mkdir(parents=True, exist_ok=True)
     for name, r in rows.items():
         with open(args.out / f"eval_{tag}_{name}.csv", "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(r[0]))
+            fields = list(dict.fromkeys(k for row in r for k in row))   # burr_removal: burr parts only
+            w = csv.DictWriter(f, fieldnames=fields, restval="")
             w.writeheader()
             w.writerows(r)
 
     keys = ["force_rmse", "force_mae", "in_band", "impact_peak", "sweep_peak",
             "contact_loss_ms", "approach_time", "cycle_time", "lateral_err_max_mm",
             "removal_cv", "removal_out_of_band", "removal_min", "removal_max"]
+    if tool == "pad":
+        keys += ["removal_asym", "burr_removal", "cop_offset_mm"]
     summaries = {n: summarize(r, keys) for n, r in rows.items()}
     table = format_table(summaries)
     header = (f"Evaluation ({tag} conditions, {args.episodes} episodes, test seeds "

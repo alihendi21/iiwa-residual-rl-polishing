@@ -5,6 +5,9 @@ Examples
 python scripts/train_sac.py --steps 300000 --n-envs 4      # full run (several hours on a laptop CPU)
 python scripts/train_sac.py --steps 300000 --n-envs 4 --control-hz 100 --out runs/sac_100hz
 python scripts/train_sac.py --steps 300000 --n-envs 14 --control-hz 100 --flange --out runs/sac_flange
+python scripts/train_sac.py --steps 200000 --n-envs 14 --control-hz 100 --flange --rl-after-contact \
+    --approach-speed 0.04 --out runs/sac_pad_flange               # foam pad (default tool), hybrid
+python scripts/train_sac.py --tool ball ...                       # the earlier ball tool
 python scripts/train_sac.py --steps 3000 --n-envs 1         # smoke test
 """
 from __future__ import annotations
@@ -32,6 +35,8 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("runs/sac_residual"))
     ap.add_argument("--control-hz", type=float, default=50.0, help="policy rate (50 or 100)")
     ap.add_argument("--flange", action="store_true", help="use the active contact flange")
+    ap.add_argument("--tool", choices=("pad", "ball"), default="pad",
+                    help="80 mm foam pad (default) or the earlier ball tool")
     ap.add_argument("--rl-after-contact", action="store_true",
                     help="hybrid mode: classical approach, residual only after contact")
     ap.add_argument("--approach-speed", type=float, default=None,
@@ -48,7 +53,7 @@ def main():
     meta = dict(vars(args), out=str(args.out))
     (args.out / "train_config.json").write_text(json.dumps(meta, indent=1))   # evaluate.py reads control_hz
     env = make_vec_env(lambda: Monitor(PolishingEnv(
-                           control_hz=args.control_hz, flange=args.flange,
+                           control_hz=args.control_hz, flange=args.flange, tool=args.tool,
                            residual_after_contact=args.rl_after_contact,
                            param_overrides=({"approach_speed": args.approach_speed}
                                             if args.approach_speed else None))),

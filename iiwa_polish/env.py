@@ -5,10 +5,12 @@ Action (4, in [-1, 1]), held for one control period (default 20 ms = 50 Hz):
     a1  normal stiffness scale            (x 2**a1, i.e. 0.5 .. 2)
     a2  normal damping scale              (x 2**a2, i.e. 0.5 .. 2)
     a3  approach speed scale              (x 2**(1.5 a3), i.e. 0.35 .. 2.8; approach phase only)
+    a4  tilt-alignment gain scale         (x 2**(2 a4), i.e. 0.25 .. 4; foam pad only)
 An all-zero action reproduces the classical baseline exactly.
 
-Observation (19, float32): only signals a real cell would have
-(F/T sensor, joint encoders, flange stroke, the nominal path) - no ground truth.
+Observation (19 for the ball tool, 24 for the pad, float32): only signals a real cell would
+have (F/T sensor, joint encoders, flange stroke, the nominal path) - no ground truth. The pad
+adds the measured contact moment at the pad centre and the current tilt correction.
 
 With ``flange=True`` the task uses the active contact flange; a1 and a2 then scale the
 flange damping and the arm's stroke-regulation gain instead of the arm's normal impedance.
@@ -41,7 +43,7 @@ from gymnasium import spaces
 import dataclasses
 
 from .metrics import episode_metrics
-from .task import N_ACTIONS, ParamRanges, Phase, PolishingTask, ResidualConfig, TaskParams
+from .task import ParamRanges, Phase, PolishingTask, ResidualConfig, TaskParams
 
 
 OBS_LIMIT = 10.0   # observations are clipped to [-10, 10] (all are normalized, so this rarely acts)
@@ -55,6 +57,7 @@ class PolishingEnv(gym.Env):
                  fixed_params: TaskParams | None = None,
                  param_overrides: dict | None = None,
                  flange: bool = False,
+                 tool: str = "pad",
                  residual_after_contact: bool = False,
                  control_hz: float = 50.0,
                  max_time: float = 15.0, log: bool = False,
@@ -65,7 +68,9 @@ class PolishingEnv(gym.Env):
         self.flange = flange
         self.residual_after_contact = residual_after_contact
         self.task = PolishingTask(residual_cfg=residual_cfg, control_dt=1.0 / control_hz, log=log,
-                                  flange=flange)
+                                  flange=flange, tool=tool)
+        self.pad = self.task.pad
+        self.n_actions = self.task.n_actions
         self.k = (1.0 / control_hz) / 0.02
         self.ranges = ranges or ParamRanges()
         self.fixed_params = fixed_params
@@ -74,10 +79,11 @@ class PolishingEnv(gym.Env):
         self.w_spike, self.w_loss, self.w_smooth = w_spike, w_loss, w_smooth
         self.w_time, self.w_res, self.spike_threshold = w_time, w_res, spike_threshold
         self.w_track = w_track
-        self.action_space = spaces.Box(-1.0, 1.0, shape=(N_ACTIONS,), dtype=np.float32)
-        self.observation_space = spaces.Box(-OBS_LIMIT, OBS_LIMIT, shape=(12 + 3 + N_ACTIONS,),
+        n_obs = 12 + 3 + self.n_actions + (4 if self.pad else 0)
+        self.action_space = spaces.Box(-1.0, 1.0, shape=(self.n_actions,), dtype=np.float32)
+        self.observation_space = spaces.Box(-OBS_LIMIT, OBS_LIMIT, shape=(n_obs,),
                                             dtype=np.float32)
-        self.prev_action = np.zeros(N_ACTIONS)
+        self.prev_action = np.zeros(self.n_actions)
 
     # ------------------------------------------------------------------ helpers
     def _obs(self) -> np.ndarray:
@@ -87,6 +93,11 @@ class PolishingEnv(gym.Env):
         phase = np.zeros(3)
         phase[min(int(t.phase), 2)] = 1.0
         progress = t.s / p.sweep_length if t.phase >= Phase.SWEEP else 0.0
+        if self.pad:   # contact moment (as a centre-of-pressure offset / pad radius), tilt correction
+            m_scale = F * t.pad_contact.spec.radius
+            pad_obs = np.concatenate([t.m_tilt / m_scale, t.theta / t.tg.limit])
+        else:
+            pad_obs = np.zeros(0)
         return np.concatenate([
             [(t.f_filt - t.f_ref) / F,          # force error (sensor)
              t.f_filt / F,
@@ -103,6 +114,7 @@ class PolishingEnv(gym.Env):
              float(t.d.qvel[7]) / 0.05 if self.flange else 0.0],
             phase,
             self.prev_action,
+            pad_obs,
         ]).clip(-OBS_LIMIT, OBS_LIMIT).astype(np.float32)
 
     # ------------------------------------------------------------------ gym API
@@ -112,13 +124,13 @@ class PolishingEnv(gym.Env):
         if self.param_overrides:
             params = dataclasses.replace(params, **self.param_overrides)
         self.task.reset(params, seed=int(self.np_random.integers(2**31)))
-        self.prev_action = np.zeros(N_ACTIONS)
+        self.prev_action = np.zeros(self.n_actions)
         return self._obs(), {}
 
     def step(self, action):
         a = np.clip(np.asarray(action, dtype=float), -1.0, 1.0)
         if self.residual_after_contact and self.task.contact_time is None:
-            a = np.zeros(N_ACTIONS)          # hybrid mode: the classical controller approaches
+            a = np.zeros(self.n_actions)     # hybrid mode: the classical controller approaches
         done = self.task.control_step(a)
         pr = self.task.period
         F = self.task.params.force_ref
